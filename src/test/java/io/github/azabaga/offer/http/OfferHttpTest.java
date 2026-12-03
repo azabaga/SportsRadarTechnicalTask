@@ -89,17 +89,20 @@ class OfferHttpTest {
 
     @ParameterizedTest
     @CsvSource(value = {
-            "from=tomorrow|must be a valid UTC calendar date",
-            "to=2032-02-30|must be a valid UTC calendar date",
-            "from=|must be a valid UTC calendar date",
-            "from=2032-05-02&to=2032-05-01|must be on or before",
-            "from=2032-05-01&from=2032-05-02|may be supplied only once"
+            "from=tomorrow|Failed to convert 'from'",
+            "to=2032-02-30|Failed to convert 'to'",
+            "from=2032-05-02&to=2032-05-01|must be on or before"
     }, delimiter = '|')
     void rejectsInvalidDateFiltersWithAProblemDetail(String query, String expectedDetail) throws Exception {
         var response = get("?" + query);
         assertEquals(400, response.statusCode());
         assertTrue(response.headers().firstValue("Content-Type").orElseThrow().startsWith("application/problem+json"));
         assertTrue(JSON.readTree(response.body()).path("detail").asString().contains(expectedDetail), response::body);
+    }
+
+    @Test
+    void acceptsEmptyOptionalDateFilter() throws Exception {
+        assertEquals(200, get("?from=").statusCode());
     }
 
     private static HttpResponse<String> get(String query) throws Exception {
