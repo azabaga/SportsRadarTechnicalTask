@@ -74,10 +74,18 @@ class KafkaUpdateConfiguration {
                 AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, 10_000);
         var updates = new KafkaOfferUpdates(store, json);
         try (var admin = Admin.create(adminProperties);
-             var consumer = new KafkaConsumer<String, String>(consumerProperties)) {
-            KafkaReplay.restore(consumer, provisionTopics(admin, MARKET_TOPIC, EVENT_TOPIC), updates);
+             var consumer = new KafkaConsumer<String, String>(replayProperties(consumerProperties))) {
+            updates.setStartupOffsets(KafkaReplay.restore(consumer,
+                    provisionTopics(admin, MARKET_TOPIC, EVENT_TOPIC), updates));
         }
         return updates;
+    }
+
+    private static Map<String, Object> replayProperties(Map<String, Object> consumerProperties) {
+        var properties = new java.util.HashMap<>(consumerProperties);
+        // Replay uses manual assignment and never participates in the live consumer group.
+        properties.remove(ConsumerConfig.GROUP_ID_CONFIG);
+        return properties;
     }
 
     static List<TopicPartition> provisionTopics(Admin admin, String marketTopic, String eventTopic)

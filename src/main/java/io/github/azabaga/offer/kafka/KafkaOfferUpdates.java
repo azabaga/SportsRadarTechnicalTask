@@ -5,17 +5,42 @@ import io.github.azabaga.offer.domain.Event;
 import io.github.azabaga.offer.domain.Market;
 import io.github.azabaga.offer.json.OfferJson;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.TopicPartition;
+import org.springframework.kafka.listener.ConsumerSeekAware;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ConcurrentHashMap;
+
 import static io.github.azabaga.offer.kafka.KafkaUpdateConfiguration.EVENT_TOPIC;
 import static io.github.azabaga.offer.kafka.KafkaUpdateConfiguration.MARKET_TOPIC;
 
-class KafkaOfferUpdates {
+class KafkaOfferUpdates implements ConsumerSeekAware {
     private static final Logger LOG = LoggerFactory.getLogger(KafkaOfferUpdates.class);
     private final InMemoryOfferStore store;
     private final OfferJson json;
+    private final ConcurrentMap<TopicPartition, Long> startupOffsets =
+            new ConcurrentHashMap<>();
+
+    void setStartupOffsets(Map<TopicPartition, Long> offsets) {
+        startupOffsets.putAll(offsets);
+    }
+
+    @Override
+    public void onPartitionsAssigned(Map<TopicPartition, Long> assignments,
+                                     ConsumerSeekCallback callback) {
+        assignments.forEach((partition, position) -> {
+            Long offset = startupOffsets.get(partition);
+            if (offset != null) {
+                callback.seek(partition.topic(), partition.partition(), offset);
+                startupOffsets.remove(partition, offset);
+            }
+        });
+    }
+
 
     KafkaOfferUpdates(InMemoryOfferStore store, OfferJson json) {
         this.store = store;

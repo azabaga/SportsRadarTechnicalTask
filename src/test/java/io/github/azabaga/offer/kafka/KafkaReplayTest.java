@@ -26,6 +26,28 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 class KafkaReplayTest {
     @Test
+    void seeksToStartupBoundariesOnlyOnFirstAssignmentOfEachPartition() {
+        var event = new TopicPartition("event", 0);
+        var market = new TopicPartition("market", 0);
+        var updates = new KafkaOfferUpdates(new InMemoryOfferStore(List.of(), List.of()), null);
+        updates.setStartupOffsets(Map.of(event, 7L, market, 0L));
+        var seeks = new java.util.ArrayList<String>();
+        var callback = (org.springframework.kafka.listener.ConsumerSeekAware.ConsumerSeekCallback)
+                java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+                        new Class<?>[]{org.springframework.kafka.listener.ConsumerSeekAware.ConsumerSeekCallback.class},
+                        (proxy, method, args) -> {
+                            if (method.getName().equals("seek")) {
+                                seeks.add(args[0] + ":" + args[1] + ":" + args[2]);
+                            }
+                            return null;
+                        });
+        updates.onPartitionsAssigned(Map.of(event, 99L), callback);
+        updates.onPartitionsAssigned(Map.of(event, 100L), callback);
+        updates.onPartitionsAssigned(Map.of(market, 50L), callback);
+        assertEquals(List.of("event:0:7", "market:0:0"), seeks);
+    }
+
+    @Test
     void skipsInvalidRecordsAndRestoresLaterValidUpdates() throws Exception {
         var partition = new TopicPartition("event", 0);
         var event = Files.readString(Path.of("fixtures/appendix-2-event.json"));
@@ -42,15 +64,16 @@ class KafkaReplayTest {
                 consumer.addRecord(new ConsumerRecord<>("event", 0, 2, "3", null));
                 consumer.addRecord(new ConsumerRecord<>("event", 0, 3, "3", event));
             });
-            KafkaReplay.restore(consumer, Set.of(partition),
+            var boundaries = KafkaReplay.restore(consumer, Set.of(partition),
                     new KafkaOfferUpdates(store, new OfferJson(validation.getValidator())));
             assertEquals("Dev NonDev", service.getOffer(null, null).events().getFirst().name());
-            assertEquals(4L, consumer.committed(Set.of(partition)).get(partition).offset());
+            assertEquals(4L, boundaries.get(partition));
+            assertEquals(null, consumer.committed(Set.of(partition)).get(partition));
         }
     }
 
     @Test
-    void commitsTheCapturedEndEvenWhenTheFinalPollReadsANewerRecord() throws Exception {
+    void returnsTheCapturedEndWithoutCommittingEvenWhenTheFinalPollReadsANewerRecord() throws Exception {
         var partition = new TopicPartition("event", 0);
         var event = Files.readString(Path.of("fixtures/appendix-2-event.json"));
         var market = new Market("3way", "Winner", ACTIVE, List.of(new MarketOutcome("3way-1", "Home", ACTIVE)));
@@ -67,12 +90,13 @@ class KafkaReplayTest {
             });
             consumer.schedulePollTask(() -> fail("Replay polled beyond its captured end"));
 
-            KafkaReplay.restore(consumer, Set.of(partition),
+            var boundaries = KafkaReplay.restore(consumer, Set.of(partition),
                     new KafkaOfferUpdates(store, new OfferJson(validation.getValidator())));
 
             assertEquals("Dev NonDev", service.getOffer(null, null).events().getFirst().name());
             assertEquals(2L, consumer.position(partition));
-            assertEquals(1L, consumer.committed(Set.of(partition)).get(partition).offset());
+            assertEquals(1L, boundaries.get(partition));
+            assertEquals(null, consumer.committed(Set.of(partition)).get(partition));
         }
     }
 }

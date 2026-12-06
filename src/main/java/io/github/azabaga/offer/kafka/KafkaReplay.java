@@ -1,14 +1,13 @@
 package io.github.azabaga.offer.kafka;
 
 import org.apache.kafka.clients.consumer.Consumer;
-import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.Collection;
-import java.util.HashMap;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.List;
 
@@ -16,18 +15,16 @@ final class KafkaReplay {
     private static final Logger LOG = LoggerFactory.getLogger(KafkaReplay.class);
 
     // Run before the HTTP server, scheduler and live consumer group start.
-    static void restore(Consumer<String, String> consumer, Collection<TopicPartition> partitions,
+    static Map<TopicPartition, Long> restore(Consumer<String, String> consumer, Collection<TopicPartition> partitions,
                         KafkaOfferUpdates updates) {
         consumer.assign(partitions);
         var ends = consumer.endOffsets(partitions);
-        var offsets = new HashMap<TopicPartition, OffsetAndMetadata>();
         var pending = new HashSet<>(partitions);
         consumer.beginningOffsets(partitions).forEach((partition, start) -> {
             if (start != 0) {
                 throw new IllegalStateException("Incomplete replay history for " + partition + " starts at " + start);
             }
             consumer.seek(partition, start);
-            offsets.put(partition, new OffsetAndMetadata(ends.get(partition)));
             if (ends.get(partition).equals(start)) {
                 pending.remove(partition);
                 consumer.pause(List.of(partition));
@@ -53,8 +50,8 @@ final class KafkaReplay {
                 return true;
             });
         }
-        consumer.commitSync(offsets);
-        LOG.info("Offer restored. Live consumers will resume at {}", ends);
+        LOG.info("Offer restored. Live consumers will seek to {}", ends);
+        return Map.copyOf(ends);
     }
 
     private KafkaReplay() {}

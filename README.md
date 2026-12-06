@@ -14,7 +14,7 @@ curl -fsS http://localhost:8080/health/ready
 curl -fsS http://localhost:8080/offer
 ```
 
-Open [Redpanda Console](http://localhost:8081) and select **Topics**, then **market** or **event**, then **Messages** to inspect records and event keys. Open [Swagger UI](http://localhost:8080/swagger-ui.html) to explore the endpoints and run requests. The [OpenAPI YAML](http://localhost:8080/v3/api-docs.yaml) is also available. The first build needs internet access to pull images and Maven dependencies. Compose runs the Java build and unit tests in the builder image.
+Open [Redpanda Console](http://localhost:8081) and select **Topics**, then **market** or **event**, then **Messages** to inspect records and event keys. Open [Swagger UI](http://localhost:8080/swagger-ui.html) to explore the endpoints and run requests. The [OpenAPI YAML](http://localhost:8080/openapi.yml) is also available. The first build needs internet access to pull images and Maven dependencies. Compose runs the Java build and unit tests in the builder image.
 
 `docker compose ps` shows service status. Use `docker compose logs -f app` to follow replay boundaries, partition assignment, cleanup counts and rejected records. `GET /health/live` checks the HTTP process. With Kafka enabled, `GET /health/ready` returns 200 after startup replay when both topic listeners are running with assignments, or 503 while waiting or after a listener stops. It does not measure consumer lag. Host ports bind to loopback. Override `OFFER_PORT`, `KAFKA_PORT` and `CONSOLE_PORT` if occupied.
 
@@ -197,8 +197,7 @@ Readiness should return HTTP `200` and `{"status":"UP"}` after successful startu
 | --- | --- |
 | http://localhost:8080/offer | Current sports offer |
 | http://localhost:8080/swagger-ui.html | Swagger UI |
-| http://localhost:8080/v3/api-docs.yaml | OpenAPI specification (YAML) |
-| http://localhost:8080/v3/api-docs | OpenAPI specification (JSON) |
+| http://localhost:8080/openapi.yml | OpenAPI specification (YAML) |
 | http://localhost:8080/health/live | HTTP process liveness |
 | http://localhost:8080/health/ready | Application and Kafka listener readiness |
 | http://localhost:8081 | Redpanda Console |
@@ -419,13 +418,13 @@ Once consumed, the response shows odds of `1.9` for the updated outcome.
 ### Ordering, offsets and failures
 
 - **Ordering.** Each partition is consumed in offset order. The single market partition orders all market updates. Producers should use the event ID as the key with Kafka's standard partitioner and leave the partition unspecified. Updates for the same event then share a partition while the partition count is fixed. Different event partitions and the two topics progress independently. The HTTP API may observe a market or event update arriving before its counterpart, and applies the existing reference visibility rules.
-- **Offsets.** Auto-commit is disabled. The consumer commits offsets synchronously, one record at a time after the listener has applied the update to the in-memory store. A successful update can be delivered again if its offset was not committed. A group with no usable offset starts at the earliest retained record.
-- **Failures.** Invalid JSON, invalid domain data, null values, and missing or mismatched event keys are logged with topic, partition, offset and reason, then skipped in both live processing and startup replay. Live processing commits the skipped record and continues. Replay commits its captured boundaries after completing the replay. Invalid records remain in Kafka and are logged again on restart. Unexpected store failures still stop the affected listener. Invalid UTF-8 bytes fail deserialization before record validation and are not covered by this skip policy.
+- **Offsets.** Auto-commit is disabled. The consumer commits offsets synchronously, one record at a time after the listener has applied the update to the in-memory store. A successful update can be delivered again if its offset was not committed. On startup, listeners explicitly seek to the replay boundaries regardless of previously committed offsets.
+- **Failures.** Invalid JSON, invalid domain data, null values, and missing or mismatched event keys are logged with topic, partition, offset and reason, then skipped in both live processing and startup replay. Live processing commits the skipped record and continues. Replay returns its captured boundaries without committing offsets. Invalid records remain in Kafka and are logged again on restart. Unexpected store failures still stop the affected listener. Invalid UTF-8 bytes fail deserialization before record validation and are not covered by this skip policy.
 
 
 ### Recovery contract
 
-Run one app instance per consumer group. At every startup, JSON supplies the baseline. Before HTTP or scheduled cleanup starts, a manually assigned Kafka consumer captures the exclusive end offset of every partition and replays from zero up to those offsets through the same validation and update methods as live listeners. Only after successful replay does it commit those exact boundaries. Live listeners then consume messages at or beyond the boundaries, including records produced during startup. Invalid historical records are logged and skipped using the same validation policy as live records. The replay logs the boundary offsets.
+Run one app instance per consumer group. At every startup, JSON supplies the baseline. Before HTTP or scheduled cleanup starts, a manually assigned Kafka consumer captures the exclusive end offset of every partition and replays from zero up to those offsets through the same validation and update methods as live listeners. Replay uses a consumer without a group ID and never commits offsets. After successful replay, each live listener seeks to the captured boundary on its first assignment of each partition. Subsequent reassignments use normal consumer positions rather than repeating the startup seek. Live listeners consume messages at or beyond the boundaries, including records produced during startup. Invalid historical records are logged and skipped using the same validation policy as live records. The replay logs the boundary offsets.
 
 Keep the seed unchanged, the event partition count fixed, and all input history intact. The Compose broker uses a named volume, unlimited time/size retention and Kafka's delete policy. Event deltas require full history, so compaction would invalidate recovery. Startup rejects a truncated partition with a nonzero beginning offset. Replacing a topic or deleting the volume destroys history. Disk usage and restart time grow with history. Use a new event ID when reviving a fixture after cleanup. A live delta for a removed ID starts a fresh event in memory. Replay can recover markets from that ID’s earlier history because the removal itself never entered the log.
 
@@ -441,4 +440,4 @@ KAFKA_PORT=19093 docker compose -p offer-it down --volumes
 
 The last command deletes only this dedicated test project's volumes so the next run starts with empty topics. The suite covers filesystem validation, HTTP filtering, cleanup, stream merge and replacement, recovery with an existing consumer group, and invalid-record skipping and committed offsets.
 
-API documentation is generated from controllers and response models by springdoc-openapi. JSON is available at `/v3/api-docs`, YAML at `/v3/api-docs.yaml`, and the interactive UI at `/swagger-ui.html`. Set `springdoc.api-docs.enabled=false` and `springdoc.swagger-ui.enabled=false` in deployments that do not expose documentation.
+API documentation is maintained in `src/main/resources/static/openapi.yml`, served at `/openapi.yml`. Swagger UI is available at `/swagger-ui.html` and reads this YAML specification. Update the YAML when changing endpoints or response models. Swagger UI assets are packaged locally using a WebJar, so no external CDN is required. The specification is not generated from Java annotations.
