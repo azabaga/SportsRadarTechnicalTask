@@ -7,7 +7,6 @@ import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
-import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.TopicExistsException;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
@@ -65,30 +64,19 @@ class KafkaUpdateConfiguration {
 
     @Bean
     KafkaOfferUpdates kafkaOfferUpdates(InMemoryOfferStore store, OfferJson json,
-                                       @Qualifier("offerConsumerProperties") Map<String, Object> consumerProperties,
                                        @Value("${offer.kafka.bootstrap-servers}") String bootstrapServers)
             throws ExecutionException, InterruptedException {
         var adminProperties = Map.<String, Object>of(
                 AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers,
                 AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, 10_000,
                 AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, 10_000);
-        var updates = new KafkaOfferUpdates(store, json);
-        try (var admin = Admin.create(adminProperties);
-             var consumer = new KafkaConsumer<String, String>(replayProperties(consumerProperties))) {
-            updates.setStartupOffsets(KafkaReplay.restore(consumer,
-                    provisionTopics(admin, MARKET_TOPIC, EVENT_TOPIC), updates));
+        try (var admin = Admin.create(adminProperties)) {
+            provisionTopics(admin, MARKET_TOPIC, EVENT_TOPIC);
         }
-        return updates;
+        return new KafkaOfferUpdates(store, json);
     }
 
-    private static Map<String, Object> replayProperties(Map<String, Object> consumerProperties) {
-        var properties = new java.util.HashMap<>(consumerProperties);
-        // Replay uses manual assignment and never participates in the live consumer group.
-        properties.remove(ConsumerConfig.GROUP_ID_CONFIG);
-        return properties;
-    }
-
-    static List<TopicPartition> provisionTopics(Admin admin, String marketTopic, String eventTopic)
+    static void provisionTopics(Admin admin, String marketTopic, String eventTopic)
             throws ExecutionException, InterruptedException {
         var required = List.of(new NewTopic(marketTopic, 1, (short) 1),
                 new NewTopic(eventTopic, EVENT_PARTITIONS, (short) 1));
@@ -107,7 +95,7 @@ class KafkaUpdateConfiguration {
                 || topics.get(eventTopic).partitions().size() < EVENT_PARTITIONS) {
             throw new IllegalStateException("Kafka requires one market partition and at least two event partitions");
         }
-        return topics.values().stream()
+        topics.values().stream()
                 .flatMap(topic -> topic.partitions().stream()
                         .map(partition -> new TopicPartition(topic.name(), partition.partition())))
                 .toList();
