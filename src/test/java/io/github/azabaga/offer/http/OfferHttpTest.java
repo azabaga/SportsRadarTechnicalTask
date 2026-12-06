@@ -105,6 +105,28 @@ class OfferHttpTest {
         assertEquals(200, get("?from=").statusCode());
     }
 
+    @Test
+    void servesGeneratedOpenApiAndSwaggerUi() throws Exception {
+        String base = "http://127.0.0.1:" + context.getWebServer().getPort();
+        var response = client.send(HttpRequest.newBuilder(URI.create(base + "/v3/api-docs")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode());
+        var spec = JSON.readTree(response.body());
+        var operation = spec.path("paths").path("/offer").path("get");
+        assertEquals(2, operation.path("parameters").size());
+        assertTrue(operation.path("responses").has("400"));
+        assertTrue(spec.path("paths").path("/health/ready").path("get").path("responses").has("503"));
+        assertTrue(spec.path("components").path("schemas").has("Offer"));
+        var ui = client.send(HttpRequest.newBuilder(URI.create(base + "/swagger-ui/index.html")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, ui.statusCode());
+        assertTrue(ui.body().contains("Swagger UI"));
+        var yaml = client.send(HttpRequest.newBuilder(URI.create(base + "/v3/api-docs.yaml")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, yaml.statusCode());
+        assertTrue(yaml.body().contains("/offer:"));
+    }
+
     private static HttpResponse<String> get(String query) throws Exception {
         var request = HttpRequest.newBuilder(URI.create(
                         "http://127.0.0.1:" + context.getWebServer().getPort() + "/offer" + query))
