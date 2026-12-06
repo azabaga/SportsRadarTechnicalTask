@@ -106,25 +106,28 @@ class OfferHttpTest {
     }
 
     @Test
-    void servesGeneratedOpenApiAndSwaggerUi() throws Exception {
+    void servesStaticOpenApiAndSwaggerUi() throws Exception {
         String base = "http://127.0.0.1:" + context.getWebServer().getPort();
-        var response = client.send(HttpRequest.newBuilder(URI.create(base + "/v3/api-docs")).GET().build(),
+        var response = client.send(HttpRequest.newBuilder(URI.create(base + "/openapi.yml")).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode());
-        var spec = JSON.readTree(response.body());
+        var spec = JSON.readTree(JSON.writeValueAsString(new org.yaml.snakeyaml.Yaml().load(response.body())));
         var operation = spec.path("paths").path("/offer").path("get");
         assertEquals(2, operation.path("parameters").size());
         assertTrue(operation.path("responses").has("400"));
         assertTrue(spec.path("paths").path("/health/ready").path("get").path("responses").has("503"));
         assertTrue(spec.path("components").path("schemas").has("Offer"));
-        var ui = client.send(HttpRequest.newBuilder(URI.create(base + "/swagger-ui/index.html")).GET().build(),
+        var ui = client.send(HttpRequest.newBuilder(URI.create(base + "/swagger-ui.html")).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         assertEquals(200, ui.statusCode());
         assertTrue(ui.body().contains("Swagger UI"));
-        var yaml = client.send(HttpRequest.newBuilder(URI.create(base + "/v3/api-docs.yaml")).GET().build(),
-                HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, yaml.statusCode());
-        assertTrue(yaml.body().contains("/offer:"));
+        assertTrue(ui.body().contains("/openapi.yml"));
+        for (String asset : java.util.List.of("swagger-ui.css", "swagger-ui-bundle.js", "swagger-ui-standalone-preset.js")) {
+            var resource = client.send(HttpRequest.newBuilder(URI.create(base + "/webjars/swagger-ui/5.35.1/" + asset))
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, resource.statusCode(), asset);
+        }
+
     }
 
     private static HttpResponse<String> get(String query) throws Exception {

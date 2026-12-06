@@ -1,7 +1,5 @@
 package io.github.azabaga.offer.http;
 
-import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.ResponseEntity;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
@@ -18,15 +16,11 @@ public class HealthController {
         this.registry = registry;
     }
 
-    @Operation(summary = "Check that the HTTP service is running")
     @GetMapping("/health/live")
     public Map<String, String> live() {
         return Map.of("status", "UP");
     }
 
-    @Operation(summary = "Check startup completion and Kafka listener assignments")
-    @ApiResponse(responseCode = "200", description = "Ready")
-    @ApiResponse(responseCode = "503", description = "Listener stopped or awaiting assignment")
     @GetMapping("/health/ready")
     public ResponseEntity<Map<String, String>> ready() {
         var listeners = registry.getIfAvailable();

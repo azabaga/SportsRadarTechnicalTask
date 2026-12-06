@@ -1,0 +1,206 @@
+openapi: 3.0.3
+info:
+  title: Offer Service
+  version: 0.1.0
+  description: Active upcoming sporting events, markets and outcomes.
+servers:
+  - url: /
+paths:
+  /offer:
+    get:
+      operationId: getOffer
+      summary: Get active upcoming events
+      description: >-
+        Returns active events with active markets and outcomes and only the definitions
+        used by those events. from/to are inclusive UTC calendar dates. Events remain
+        eligible at their exact start instant. Events are sorted by start time then ID.
+        No matches returns three empty arrays.
+      parameters:
+        - name: from
+          in: query
+          description: First eligible UTC start date. An empty value is treated as absent.
+          required: false
+          schema:
+            type: string
+            format: date
+          example: '2032-05-01'
+        - name: to
+          in: query
+          description: Last eligible UTC start date. An empty value is treated as absent.
+          required: false
+          schema:
+            type: string
+            format: date
+          example: '2032-05-31'
+      responses:
+        '200':
+          description: Current offer, including three empty arrays if no events match.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Offer'
+        '400':
+          description: Invalid date or from is after to.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+  /health/live:
+    get:
+      operationId: live
+      summary: Check that the HTTP service is running
+      responses:
+        '200':
+          description: HTTP service is running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: UP
+  /health/ready:
+    get:
+      operationId: ready
+      summary: Check startup completion and Kafka listener assignments
+      description: >-
+        With Kafka enabled, both listeners must be running with partition assignments.
+        Without Kafka, returns UP. This check does not measure consumer lag.
+      responses:
+        '200':
+          description: Ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: UP
+        '503':
+          description: Listener stopped or awaiting assignment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: OUT_OF_SERVICE
+components:
+  schemas:
+    Offer:
+      type: object
+      required: [events, markets, marketOutcomes]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/VisibleEvent'
+        markets:
+          type: array
+          items:
+            $ref: '#/components/schemas/MarketDefinition'
+        marketOutcomes:
+          type: array
+          items:
+            $ref: '#/components/schemas/OutcomeDefinition'
+    VisibleEvent:
+      type: object
+      required: [id, name, startsAt, markets]
+      properties:
+        id:
+          type: string
+          example: '1'
+        name:
+          type: string
+          example: Real Barcelona
+        startsAt:
+          type: string
+          format: date-time
+          example: '2032-05-01T20:00:00Z'
+        markets:
+          type: array
+          items:
+            $ref: '#/components/schemas/VisibleMarket'
+    VisibleMarket:
+      type: object
+      required: [id, marketId, outcomes]
+      properties:
+        id:
+          type: string
+          example: '1-1'
+        marketId:
+          type: string
+          description: References MarketDefinition.id.
+          example: 3way
+        outcomes:
+          type: array
+          items:
+            $ref: '#/components/schemas/VisibleOutcome'
+    VisibleOutcome:
+      type: object
+      required: [id, outcomeId, odds]
+      properties:
+        id:
+          type: string
+          example: '1-1-1'
+        outcomeId:
+          type: string
+          description: Resolve using the parent marketId and OutcomeDefinition.id.
+          example: 3way-1
+        odds:
+          type: number
+          format: double
+          example: 1.5513
+    MarketDefinition:
+      type: object
+      required: [id, name, outcomeIds]
+      properties:
+        id:
+          type: string
+          example: 3way
+        name:
+          type: string
+          example: 3 way
+        outcomeIds:
+          type: array
+          items:
+            type: string
+          example: [3way-1]
+    OutcomeDefinition:
+      type: object
+      required: [marketId, id, name]
+      properties:
+        marketId:
+          type: string
+          example: 3way
+        id:
+          type: string
+          example: 3way-1
+        name:
+          type: string
+          example: '1'
+    ProblemDetail:
+      type: object
+      properties:
+        type:
+          type: string
+          format: uri
+          example: about:blank
+        title:
+          type: string
+          example: Bad Request
+        status:
+          type: integer
+          example: 400
+        detail:
+          type: string
+          example: "'from' must be on or before 'to'"
+        instance:
+          type: string
+          format: uri-reference
+          example: /offer
+      additionalProperties: true
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [UP, OUT_OF_SERVICE]
