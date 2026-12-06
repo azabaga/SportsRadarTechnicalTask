@@ -26,6 +26,30 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 class KafkaReplayTest {
     @Test
+    void skipsInvalidRecordsAndRestoresLaterValidUpdates() throws Exception {
+        var partition = new TopicPartition("event", 0);
+        var event = Files.readString(Path.of("fixtures/appendix-2-event.json"));
+        var market = new Market("3way", "Winner", ACTIVE, List.of(new MarketOutcome("3way-1", "Home", ACTIVE)));
+        var store = new InMemoryOfferStore(List.of(market), List.of());
+        var service = new OfferService(store, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        try (var consumer = new MockConsumer<String, String>("earliest");
+             var validation = Validation.buildDefaultValidatorFactory()) {
+            consumer.updateBeginningOffsets(Map.of(partition, 0L));
+            consumer.updateEndOffsets(Map.of(partition, 4L));
+            consumer.schedulePollTask(() -> {
+                consumer.addRecord(new ConsumerRecord<>("event", 0, 0, "wrong", event));
+                consumer.addRecord(new ConsumerRecord<>("event", 0, 1, "3", "{"));
+                consumer.addRecord(new ConsumerRecord<>("event", 0, 2, "3", null));
+                consumer.addRecord(new ConsumerRecord<>("event", 0, 3, "3", event));
+            });
+            KafkaReplay.restore(consumer, Set.of(partition),
+                    new KafkaOfferUpdates(store, new OfferJson(validation.getValidator())));
+            assertEquals("Dev NonDev", service.getOffer(null, null).events().getFirst().name());
+            assertEquals(4L, consumer.committed(Set.of(partition)).get(partition).offset());
+        }
+    }
+
+    @Test
     void commitsTheCapturedEndEvenWhenTheFinalPollReadsANewerRecord() throws Exception {
         var partition = new TopicPartition("event", 0);
         var event = Files.readString(Path.of("fixtures/appendix-2-event.json"));

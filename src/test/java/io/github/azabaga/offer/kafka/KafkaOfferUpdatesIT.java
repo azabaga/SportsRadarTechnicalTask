@@ -154,35 +154,31 @@ class KafkaOfferUpdatesIT {
                         {"id":"different","name":"Wrong key","startsAt":"2032-05-01T20:00:00","status":1,"markets":[]}
                         """)).get(10, TimeUnit.SECONDS);
                 var later = producer.send(new ProducerRecord<>("event", "1", """
-                        {"id":"1","name":"This record must wait","startsAt":"2032-05-01T20:00:00","status":1,"markets":[]}
+                        {"id":"1","name":"Valid after rejected record","startsAt":"2032-05-01T20:00:00","status":1,"markets":[]}
                         """)).get(10, TimeUnit.SECONDS);
                 assertEquals(delta.partition(), rejected.partition());
                 assertEquals(rejected.partition(), later.partition());
-                var registry = restarted.getBean(KafkaListenerEndpointRegistry.class);
-                await("the event listener to stop", () -> !registry.getListenerContainer("event-updates").isRunning());
-
-                var offsets = admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata().get(10, TimeUnit.SECONDS);
-                assertEquals(rejected.offset(), offsets.get(new TopicPartition("event", rejected.partition())).offset());
-                assertEquals("Real Barcelona updated", findById(getOffer(http, restoredRequest).path("events"), "1").path("name").asString());
-                var ready = HttpRequest.newBuilder(restoredRequest.uri().resolve("/health/ready"))
-                        .timeout(Duration.ofSeconds(5)).build();
-                assertEquals(503, http.send(ready, HttpResponse.BodyHandlers.ofString()).statusCode());
-
+                await("the valid event after rejection to be applied", () ->
+                        "Valid after rejected record".equals(findById(getOffer(http, restoredRequest)
+                                .path("events"), "1").path("name").asString()));
                 var invalidJson = producer.send(new ProducerRecord<>("market", "3way", "{"))
                         .get(10, TimeUnit.SECONDS);
-                await("the market listener to stop on malformed JSON",
-                        () -> !registry.getListenerContainer("market-updates").isRunning());
-                var finalOffsets = admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata()
-                        .get(10, TimeUnit.SECONDS);
-                assertEquals(invalidJson.offset(), finalOffsets.get(marketPartition).offset());
-                assertEquals(beforeRestart, getOffer(http, restoredRequest));
+                await("invalid records to be committed", () -> {
+                    var offsets = admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata()
+                            .get(10, TimeUnit.SECONDS);
+                    return offsets.get(new TopicPartition("event", later.partition())).offset() == later.offset() + 1
+                            && offsets.get(marketPartition).offset() == invalidJson.offset() + 1;
+                });
+                var ready = HttpRequest.newBuilder(restoredRequest.uri().resolve("/health/ready"))
+                        .timeout(Duration.ofSeconds(5)).build();
+                assertEquals(200, http.send(ready, HttpResponse.BodyHandlers.ofString()).statusCode());
             }
-            var failure = assertThrows(org.springframework.beans.BeansException.class, () -> {
-                try (var unexpected = start(bootstrap, group)) {
-                    fail("Replay should reject corrupt history before startup completes");
-                }
-            });
-            assertTrue(failure.getMessage().contains("Offer update failed at topic="), failure::getMessage);
+            try (var restored = start(bootstrap, group)) {
+                var restoredRequest = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
+                        + restored.getWebServer().getPort() + "/offer")).timeout(Duration.ofSeconds(5)).build();
+                assertEquals("Valid after rejected record", findById(getOffer(http, restoredRequest)
+                        .path("events"), "1").path("name").asString());
+            }
         }
     }
 

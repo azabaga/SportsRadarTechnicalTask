@@ -14,11 +14,319 @@ curl -fsS http://localhost:8080/health/ready
 curl -fsS http://localhost:8080/offer
 ```
 
-Open [Redpanda Console](http://localhost:8081) and select **Topics**, then **market** or **event**, then **Messages** to inspect records and event keys. Open [Swagger UI](http://localhost:8080/docs.html) to explore the endpoints and run requests. The [OpenAPI YAML](http://localhost:8080/openapi.yaml) is also available. The first build needs internet access to pull images and Maven dependencies. Compose runs the Java build and unit tests in the builder image.
+Open [Redpanda Console](http://localhost:8081) and select **Topics**, then **market** or **event**, then **Messages** to inspect records and event keys. Open [Swagger UI](http://localhost:8080/swagger-ui.html) to explore the endpoints and run requests. The [OpenAPI YAML](http://localhost:8080/v3/api-docs.yaml) is also available. The first build needs internet access to pull images and Maven dependencies. Compose runs the Java build and unit tests in the builder image.
 
 `docker compose ps` shows service status. Use `docker compose logs -f app` to follow replay boundaries, partition assignment, cleanup counts and rejected records. `GET /health/live` checks the HTTP process. With Kafka enabled, `GET /health/ready` returns 200 after startup replay when both topic listeners are running with assignments, or 503 while waiting or after a listener stops. It does not measure consumer lag. Host ports bind to loopback. Override `OFFER_PORT`, `KAFKA_PORT` and `CONSOLE_PORT` if occupied.
 
 `docker compose down` stops the stack and retains Kafka data. The next `docker compose up -d --wait` rebuilds the offer from the seed and retained records.
+
+## Local setup without Docker
+
+This guide starts the same three components as `compose.yaml`: the Apache Kafka broker, Offer Service, and Redpanda Console. The Python demo script is excluded because it uses Docker Compose.
+
+These instructions target Linux and Bash. Examples use the local user `ozman`; adjust `/home/ozman` and the project path on another machine.
+
+### 1. Prerequisites and downloads
+
+You need Java 21 JDK and available ports `8080`, `8081`, `9092`, and `9093`. Python is not required.
+
+Check your Java version and CPU architecture:
+
+```bash
+java -version
+uname -m
+```
+
+Download and extract:
+
+- **Apache Kafka 4.2.2**: the binary distribution `kafka_2.13-4.2.2.tgz` from the [official quickstart and download links](https://kafka.apache.org/42/getting-started/quickstart/).
+- **Redpanda Console 3.13.1**: open **Assets** on the [GitHub release page](https://github.com/redpanda-data/console/releases/tag/v3.13.1). For `x86_64`, select `redpanda_console_3.13.1_linux_amd64.tar.gz`. For ARM, select the matching Linux ARM package from Assets.
+
+Download the binary packages, not `Source code`.
+
+Example extraction commands, assuming the archives are in `~/Downloads`:
+
+```bash
+mkdir -p ~/tools/kafka ~/tools/redpanda/redpanda_console_3.13.1_linux_amd64
+
+tar -xzf ~/Downloads/kafka_2.13-4.2.2.tgz -C ~/tools/kafka
+
+tar -xzf ~/Downloads/redpanda_console_3.13.1_linux_amd64.tar.gz \
+  -C ~/tools/redpanda/redpanda_console_3.13.1_linux_amd64
+```
+
+Expected paths after extraction:
+
+```text
+/home/ozman/tools/kafka/kafka_2.13-4.2.2/bin/
+/home/ozman/tools/kafka/kafka_2.13-4.2.2/config/server.properties
+/home/ozman/tools/redpanda/redpanda_console_3.13.1_linux_amd64/redpanda-console
+```
+
+Redpanda Console is a single executable file containing the application.
+
+### 2. Configure Kafka — once
+
+Open:
+
+```text
+/home/ozman/tools/kafka/kafka_2.13-4.2.2/config/server.properties
+```
+
+You can create a backup before editing:
+
+```bash
+cp ~/tools/kafka/kafka_2.13-4.2.2/config/server.properties \
+   ~/tools/kafka/kafka_2.13-4.2.2/config/server.properties.before-local-offer.bak
+```
+
+Replace the existing values for the following keys. Add any missing keys, and avoid duplicate active entries for the same key.
+
+```properties
+listeners=PLAINTEXT://localhost:9092,CONTROLLER://localhost:9093
+advertised.listeners=PLAINTEXT://localhost:9092,CONTROLLER://localhost:9093
+
+log.dirs=/home/ozman/tools/kafka/data
+log.retention.hours=-1
+log.retention.bytes=-1
+log.cleanup.policy=delete
+
+auto.create.topics.enable=false
+offsets.topic.replication.factor=1
+```
+
+Keep the other settings supplied with Kafka, including:
+
+```properties
+process.roles=broker,controller
+node.id=1
+controller.quorum.bootstrap.servers=localhost:9093
+inter.broker.listener.name=PLAINTEXT
+controller.listener.names=CONTROLLER
+```
+
+Kafka runs in KRaft mode, so ZooKeeper is not required. `log.dirs` uses a persistent location instead of a temporary `/tmp` directory. Retention values of `-1` disable automatic deletion based on age or total size. The application replays history on restart, so preserve both the initial JSON data and Kafka history. Disk usage therefore grows as messages accumulate.
+
+### 3. Initialize Kafka storage — first time only
+
+For a new data directory, run:
+
+```bash
+cd ~/tools/kafka/kafka_2.13-4.2.2
+
+KAFKA_CLUSTER_ID="$(bin/kafka-storage.sh random-uuid)"
+
+bin/kafka-storage.sh format --standalone \
+  -t "$KAFKA_CLUSTER_ID" \
+  -c config/server.properties
+```
+
+Do not repeat this step on every startup. For an already initialized storage directory, proceed directly to starting the broker. Do not delete the data directory to restart the service: doing so loses its history.
+
+### 4. Start the components from terminals
+
+Use three terminals and keep the processes running.
+
+#### Terminal 1 — Kafka
+
+```bash
+cd ~/tools/kafka/kafka_2.13-4.2.2
+bin/kafka-server-start.sh config/server.properties
+```
+
+Wait for the broker to finish starting. From another terminal, check connectivity:
+
+```bash
+~/tools/kafka/kafka_2.13-4.2.2/bin/kafka-topics.sh \
+  --bootstrap-server localhost:9092 --list
+```
+
+An empty list is expected on a fresh broker.
+
+#### Terminal 2 — Offer Service with the Kafka profile
+
+Stop any previous application instance using port `8080`, then run:
+
+```bash
+cd /home/ozman/dev/SportsRadarTechnicalTask
+
+./mvnw spring-boot:run \
+  -Dspring-boot.run.profiles=kafka \
+  -Dspring-boot.run.arguments=--offer.cleanup-interval-ms=5000
+```
+
+The `kafka` profile enables Kafka integration. Without it, the application uses only the initial JSON files. The default broker address is `localhost:9092`. The five-second cleanup interval matches the Compose configuration; without this argument, the project default is 30 seconds.
+
+The application creates the following topics:
+
+- `market`: one partition;
+- `event`: two partitions.
+
+An existing `market` topic must have exactly one partition, and an existing `event` topic must have at least two. Do not change the partition count of an existing event topic: update ordering depends on partitioning by event ID.
+
+#### Terminal 3 — Redpanda Console
+
+Make the file executable once:
+
+```bash
+cd ~/tools/redpanda/redpanda_console_3.13.1_linux_amd64
+chmod +x redpanda-console
+```
+
+Start Console:
+
+```bash
+KAFKA_BROKERS=localhost:9092 \
+SERVER_LISTENADDRESS=127.0.0.1 \
+SERVER_LISTENPORT=8081 \
+./redpanda-console
+```
+
+These environment variables configure the broker and Console HTTP address; a separate YAML file is not required. See the [Console configuration documentation](https://docs.redpanda.com/streaming/current/console/config/configure-console/).
+
+### 5. Verify the setup
+
+```bash
+curl -i http://localhost:8080/health/ready
+curl -fsS 'http://localhost:8080/offer?from=2032-05-01&to=2032-05-01'
+```
+
+Readiness should return HTTP `200` and `{"status":"UP"}` after successful startup and partition assignment to the listeners.
+
+| URL | Purpose |
+| --- | --- |
+| http://localhost:8080/offer | Current sports offer |
+| http://localhost:8080/swagger-ui.html | Swagger UI |
+| http://localhost:8080/v3/api-docs.yaml | OpenAPI specification (YAML) |
+| http://localhost:8080/v3/api-docs | OpenAPI specification (JSON) |
+| http://localhost:8080/health/live | HTTP process liveness |
+| http://localhost:8080/health/ready | Application and Kafka listener readiness |
+| http://localhost:8081 | Redpanda Console |
+
+Open **Topics** in Console. `market` and `event` may be empty: the initial JSON data is loaded directly into application memory rather than published to Kafka.
+
+With **Show internal topics** enabled, you will also see `__consumer_offsets`. Kafka uses it to store committed consumer group positions. Its default 50 partitions, plus two for `event` and one for `market`, produce a total of 53 partitions. This is expected.
+
+### 6. Publish a test update manually
+
+You can publish the same update through either the Kafka CLI or Redpanda Console. Choose one method.
+
+#### Option A — Kafka CLI
+
+With all three components running, start a producer in another terminal:
+
+```bash
+cd ~/tools/kafka/kafka_2.13-4.2.2
+
+bin/kafka-console-producer.sh \
+  --bootstrap-server localhost:9092 \
+  --topic event \
+  --property parse.key=true \
+  --property 'key.separator=|'
+```
+
+Paste the entire line below and press Enter:
+
+```text
+1|{"id":"1","name":"Real Barcelona","startsAt":"2032-05-01T20:00:00","status":1,"markets":[{"id":"1-1","marketId":"3way","status":1,"outcomes":[{"id":"1-1-1","outcomeId":"3way-1","status":1,"odds":1.9}]}]}
+```
+
+The `1` before `|` is the Kafka key and must match the event ID in the JSON. Stop the producer with `Ctrl+C`.
+
+Request `/offer` again. Once the update is processed, the odds should be `1.9`, provided the event start time has not passed. In Console, open `event` → **Messages** to inspect the record.
+
+#### Option B — Redpanda Console
+
+1. Open http://localhost:8081 and select **Topics** → **event**.
+2. Open **Messages** and select **Produce record** 
+3. Set the key format to **Text/String** and enter `1` as the key. If you choose JSON encoding for the key instead, enter the JSON string `"1"`.
+4. Set the value format to **JSON** or **Text/String**, then paste the object below as the value.
+5. Leave the partition on automatic selection so the key determines the partition, then submit the record.
+
+```json
+{
+  "id": "1",
+  "name": "Real Barcelona",
+  "startsAt": "2032-05-01T20:00:00",
+  "status": 1,
+  "markets": [
+    {
+      "id": "1-1",
+      "marketId": "3way",
+      "status": 1,
+      "outcomes": [
+        {
+          "id": "1-1-1",
+          "outcomeId": "3way-1",
+          "status": 1,
+          "odds": 1.9
+        }
+      ]
+    }
+  ]
+}
+```
+
+The serialized key must be the plain string `1`, matching the event ID. A missing or mismatched key causes the record to be logged and skipped without changing the offer. Startup replay also skips it.
+
+Refresh **Messages** to inspect the published record, then request http://localhost:8080/offer. Once consumed, the visible outcome should have odds of `1.9`, provided the event start time has not passed.
+
+### 7. IntelliJ Run configurations
+
+Once the terminal commands work, configure them under **Run → Edit Configurations → +**.
+
+#### Kafka — Shell Script
+
+Select **Script file** / **Script path**:
+
+| Field | Value |
+| --- | --- |
+| Name | `Kafka` |
+| Script path | `/home/ozman/tools/kafka/kafka_2.13-4.2.2/bin/kafka-server-start.sh` |
+| Script options | `/home/ozman/tools/kafka/kafka_2.13-4.2.2/config/server.properties` |
+| Working directory | `/home/ozman/tools/kafka/kafka_2.13-4.2.2` |
+
+#### Offer Service — Maven
+
+| Field | Value |
+| --- | --- |
+| Name | `Offer Service Kafka` |
+| Working directory | `/home/ozman/dev/SportsRadarTechnicalTask` |
+| Run / Command line | `spring-boot:run -Dspring-boot.run.profiles=kafka -Dspring-boot.run.arguments=--offer.cleanup-interval-ms=5000` |
+| JRE | Java 21 |
+
+#### Redpanda Console — Shell Script
+
+Name the configuration `Redpanda Console`, select **Script text**, and enter:
+
+```bash
+KAFKA_BROKERS=localhost:9092 \
+SERVER_LISTENADDRESS=127.0.0.1 \
+SERVER_LISTENPORT=8081 \
+/home/ozman/tools/redpanda/redpanda_console_3.13.1_linux_amd64/redpanda-console
+```
+
+If **Shell Script** is unavailable in your IDE, use its terminal tabs instead.
+
+Start `Kafka` first and wait until it is ready, then start `Offer Service Kafka` and `Redpanda Console`. A Compound configuration can start multiple processes, but it does not automatically wait for broker readiness.
+
+### 8. Subsequent startups and shutdown
+
+For subsequent startups, repeat only the three startup commands in section 4. Downloads, configuration changes, `chmod`, and storage formatting are not repeated.
+
+Stop the application and Console with `Ctrl+C` in their terminals, then stop the Kafka broker. In IntelliJ, use **Stop** for the corresponding configurations. Data remains in `/home/ozman/tools/kafka/data`, and the application replays it on its next startup.
+
+### 9. Troubleshooting
+
+| Problem | What to check |
+| --- | --- |
+| Console shows `topic_count:0` | Start the application with the `kafka` profile, then refresh Topics. |
+| Topics exist but contain no messages | Initial JSON data is not published to Kafka; send the update from section 6. |
+| `Connection refused` on `localhost:9092` | Check that the Kafka broker is running and inspect its log for errors. |
+| Port `8080` is already in use | Stop the previous Spring Boot instance. |
+| `Permission denied` when starting Console | Run `chmod +x redpanda-console`. |
+| `No such file or directory` | Use `ls` to check the executable name and location. |
+| Startup replay fails or readiness returns `503` | Inspect the application log. Invalid JSON, invalid domain data and mismatched keys are logged and skipped. Inspect the logs for broker connectivity, incomplete history, deserialization or unexpected processing failures. |
 
 ## Reviewer demo
 
@@ -37,40 +345,9 @@ python3 scripts/demo.py
 docker compose down
 ```
 
-## Run Java locally without Docker
-
-Run these commands from the project root with a Java 21 JDK. The Maven Wrapper downloads Maven 3.9.12 and the build resolves dependencies from Maven Central on its first run.
-
-```sh
-java -version
-./mvnw test
-./mvnw clean package
-java -jar target/offer-service-0.1.0.jar
-```
-
-For a development run, use `./mvnw spring-boot:run`. On Windows, use `mvnw.cmd` in place of `./mvnw`.
-
-| Spring property | Default | Meaning |
-| --- | --- | --- |
-| `offer.markets-file` | `fixtures/appendix-1-markets.json` | Path to the JSON array of market definitions |
-| `offer.events-file` | `fixtures/appendix-1-events.json` | Path to the JSON array of events |
-| `offer.cleanup-interval-ms` | `30000` | Positive delay in milliseconds between the end of one cleanup run and the start of the next |
-| `server.port` | `8080` | HTTP port |
-
-Relative paths resolve from the process working directory. To use different data files or run from a different directory, pass absolute paths.
-
-```sh
-java -jar target/offer-service-0.1.0.jar \
-  --offer.markets-file=/path/to/markets.json \
-  --offer.events-file=/path/to/events.json \
-  --offer.cleanup-interval-ms=10000
-```
-
-Both files must be readable and valid before the service starts. Inputs use numeric status codes `0` (inactive) and `1` (active). Required fields and IDs are validated, with duplicate IDs rejected within their owning collection. An explicit empty array is valid. Zone-less Appendix 1 timestamps are interpreted as UTC. Timestamps with explicit offsets are converted to UTC instants. The JSON field is `odds`, matching the appendices, though the PDF entity table calls it `odd`.
-
 ## HTTP API
 
-`GET /offer` returns the visible events for the current time. Optional `from` and `to` parameters accept UTC calendar dates in `YYYY-MM-DD` format. The dates are inclusive from midnight at the start of `from` through the last nanosecond of `to`. Either bound can be used on its own. Invalid, blank, or repeated dates and reversed ranges return HTTP 400 with a problem detail. An offer with no matches returns HTTP 200 with three empty arrays.
+`GET /offer` returns the visible events for the current time. Optional `from` and `to` parameters accept UTC calendar dates in `YYYY-MM-DD` format. The dates are inclusive from midnight at the start of `from` through the last nanosecond of `to`. Either bound can be used on its own. Invalid dates and reversed ranges return HTTP 400 with a problem detail. An offer with no matches returns HTTP 200 with three empty arrays.
 
 Every request uses one current instant. The PDF excludes an event once the current time is later than `startsAt`, so an event remains eligible at its exact start instant. Cleanup uses that same strict comparison and removes both active and inactive events once their start is in the past.
 
@@ -143,11 +420,12 @@ Once consumed, the response shows odds of `1.9` for the updated outcome.
 
 - **Ordering.** Each partition is consumed in offset order. The single market partition orders all market updates. Producers should use the event ID as the key with Kafka's standard partitioner and leave the partition unspecified. Updates for the same event then share a partition while the partition count is fixed. Different event partitions and the two topics progress independently. The HTTP API may observe a market or event update arriving before its counterpart, and applies the existing reference visibility rules.
 - **Offsets.** Auto-commit is disabled. The consumer commits offsets synchronously, one record at a time after the listener has applied the update to the in-memory store. A successful update can be delivered again if its offset was not committed. A group with no usable offset starts at the earliest retained record.
-- **Failures.** Invalid JSON, invalid domain data, null values, missing or mismatched event keys, and exceptions while applying a record stop the affected topic's listener container. The failure log identifies the topic, partition and offset. The failed record stays uncommitted, so subsequent records in its partition wait for operator intervention. The other topic listener and HTTP service can continue with the state already applied. Inspect the record and fix the cause before resuming consumption. A permanent schema error requires a compatible reader or a reviewed rebuild of the input history. Appending a corrected record or changing a committed offset alone cannot repair an earlier invalid record during replay.
+- **Failures.** Invalid JSON, invalid domain data, null values, and missing or mismatched event keys are logged with topic, partition, offset and reason, then skipped in both live processing and startup replay. Live processing commits the skipped record and continues. Replay commits its captured boundaries after completing the replay. Invalid records remain in Kafka and are logged again on restart. Unexpected store failures still stop the affected listener. Invalid UTF-8 bytes fail deserialization before record validation and are not covered by this skip policy.
+
 
 ### Recovery contract
 
-Run one app instance per consumer group. At every startup, JSON supplies the baseline. Before HTTP or scheduled cleanup starts, a manually assigned Kafka consumer captures the exclusive end offset of every partition and replays from zero up to those offsets through the same validation and update methods as live listeners. Only after successful replay does it commit those exact boundaries. Live listeners then consume messages at or beyond the boundaries, including records produced during startup. An invalid historical record fails startup. The replay logs the boundary offsets.
+Run one app instance per consumer group. At every startup, JSON supplies the baseline. Before HTTP or scheduled cleanup starts, a manually assigned Kafka consumer captures the exclusive end offset of every partition and replays from zero up to those offsets through the same validation and update methods as live listeners. Only after successful replay does it commit those exact boundaries. Live listeners then consume messages at or beyond the boundaries, including records produced during startup. Invalid historical records are logged and skipped using the same validation policy as live records. The replay logs the boundary offsets.
 
 Keep the seed unchanged, the event partition count fixed, and all input history intact. The Compose broker uses a named volume, unlimited time/size retention and Kafka's delete policy. Event deltas require full history, so compaction would invalidate recovery. Startup rejects a truncated partition with a nonzero beginning offset. Replacing a topic or deleting the volume destroys history. Disk usage and restart time grow with history. Use a new event ID when reviving a fixture after cleanup. A live delta for a removed ID starts a fresh event in memory. Replay can recover markets from that ID’s earlier history because the removal itself never entered the log.
 
@@ -161,4 +439,6 @@ KAFKA_PORT=19093 docker compose -p offer-it up -d --wait kafka
 KAFKA_PORT=19093 docker compose -p offer-it down --volumes
 ```
 
-The last command deletes only this dedicated test project's volumes so the next run starts with empty topics. The suite covers filesystem validation, HTTP filtering, cleanup, stream merge and replacement, recovery with an existing consumer group, and failure readiness/offsets.
+The last command deletes only this dedicated test project's volumes so the next run starts with empty topics. The suite covers filesystem validation, HTTP filtering, cleanup, stream merge and replacement, recovery with an existing consumer group, and invalid-record skipping and committed offsets.
+
+API documentation is generated from controllers and response models by springdoc-openapi. JSON is available at `/v3/api-docs`, YAML at `/v3/api-docs.yaml`, and the interactive UI at `/swagger-ui.html`. Set `springdoc.api-docs.enabled=false` and `springdoc.swagger-ui.enabled=false` in deployments that do not expose documentation.

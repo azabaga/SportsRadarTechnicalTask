@@ -6,11 +6,14 @@ import io.github.azabaga.offer.domain.Market;
 import io.github.azabaga.offer.json.OfferJson;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.kafka.annotation.KafkaListener;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static io.github.azabaga.offer.kafka.KafkaUpdateConfiguration.EVENT_TOPIC;
 import static io.github.azabaga.offer.kafka.KafkaUpdateConfiguration.MARKET_TOPIC;
 
 class KafkaOfferUpdates {
+    private static final Logger LOG = LoggerFactory.getLogger(KafkaOfferUpdates.class);
     private final InMemoryOfferStore store;
     private final OfferJson json;
 
@@ -22,29 +25,32 @@ class KafkaOfferUpdates {
     @KafkaListener(id = "market-updates", idIsGroup = false, topics = MARKET_TOPIC,
             containerFactory = "offerKafkaListenerContainerFactory")
     public void updateMarket(ConsumerRecord<String, String> record) {
+        Market market;
         try {
-            store.updateMarket(json.read(record.value(), Market.class));
+            market = json.read(record.value(), Market.class);
         } catch (RuntimeException failure) {
-            throw failedUpdate(record, failure);
+            LOG.warn("Skipping invalid market update at topic={} partition={} offset={}: {}",
+                    record.topic(), record.partition(), record.offset(), failure.toString());
+            return;
         }
+        store.updateMarket(market);
     }
 
     @KafkaListener(id = "event-updates", idIsGroup = false, topics = EVENT_TOPIC, concurrency = "2",
             containerFactory = "offerKafkaListenerContainerFactory")
     public void updateEvent(ConsumerRecord<String, String> record) {
+        Event event;
         try {
-            Event event = json.read(record.value(), Event.class);
+            event = json.read(record.value(), Event.class);
             if (!event.id().equals(record.key())) {
                 throw new IllegalArgumentException("The event Kafka key must match the payload ID");
             }
-            store.updateEvent(event);
         } catch (RuntimeException failure) {
-            throw failedUpdate(record, failure);
+            LOG.warn("Skipping invalid event update at topic={} partition={} offset={}: {}",
+                    record.topic(), record.partition(), record.offset(), failure.toString());
+            return;
         }
+        store.updateEvent(event);
     }
 
-    private static IllegalStateException failedUpdate(ConsumerRecord<String, String> record, RuntimeException cause) {
-        return new IllegalStateException("Offer update failed at topic=%s partition=%d offset=%d"
-                .formatted(record.topic(), record.partition(), record.offset()), cause);
-    }
 }
