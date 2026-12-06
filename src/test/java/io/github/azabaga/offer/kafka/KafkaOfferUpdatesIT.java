@@ -13,7 +13,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.support.GenericApplicationContext;
-import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -66,7 +65,7 @@ class KafkaOfferUpdatesIT {
     }
 
     @Test
-    void consumesUpdatesAndKeepsTheRejectedOffsetUncommitted() throws Exception {
+    void consumesUpdatesSkipsInvalidRecordsAndResumesFromCommittedOffsets() throws Exception {
         String bootstrap = BOOTSTRAP;
         String group = "offer-it-" + UUID.randomUUID();
         var connection = Map.<String, Object>of("bootstrap.servers", bootstrap);
@@ -144,12 +143,23 @@ class KafkaOfferUpdatesIT {
                         && marketOffset != null && marketOffset.offset() == replacement.offset() + 1;
             });
 
-            var beforeRestart = getOffer(http, request);
             context.close();
+            producer.send(new ProducerRecord<>("event", "offline", """
+                    {"id":"offline","name":"Received while stopped","startsAt":"2032-05-01T20:00:00",
+                     "status":1,"markets":[{"id":"offline-1","marketId":"3way","status":1,
+                     "outcomes":[{"id":"offline-1-1","outcomeId":"3way-1","status":1,"odds":1.8}]}]}
+                    """)).get(10, TimeUnit.SECONDS);
             try (var restarted = start(bootstrap, group)) {
                 var restoredRequest = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
                         + restarted.getWebServer().getPort() + "/offer")).timeout(Duration.ofSeconds(5)).build();
-                assertEquals(beforeRestart, getOffer(http, restoredRequest));
+                awaitReady(http, restoredRequest);
+                await("messages produced while stopped to be consumed", () ->
+                        !findById(getOffer(http, restoredRequest).path("events"), "offline").isMissingNode());
+                var reset = findById(getOffer(http, restoredRequest).path("events"), "1");
+                assertEquals("Real Barcelona", reset.path("name").asString());
+                assertEquals(1, reset.path("markets").size());
+                assertEquals(1.5513, findById(reset.path("markets"), "1-1")
+                        .path("outcomes").get(0).path("odds").asDouble());
                 var rejected = producer.send(new ProducerRecord<>("event", "1", """
                         {"id":"different","name":"Wrong key","startsAt":"2032-05-01T20:00:00","status":1,"markets":[]}
                         """)).get(10, TimeUnit.SECONDS);
@@ -176,7 +186,8 @@ class KafkaOfferUpdatesIT {
             try (var restored = start(bootstrap, group)) {
                 var restoredRequest = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
                         + restored.getWebServer().getPort() + "/offer")).timeout(Duration.ofSeconds(5)).build();
-                assertEquals("Valid after rejected record", findById(getOffer(http, restoredRequest)
+                awaitReady(http, restoredRequest);
+                assertEquals("Real Barcelona", findById(getOffer(http, restoredRequest)
                         .path("events"), "1").path("name").asString());
             }
         }
@@ -192,6 +203,13 @@ class KafkaOfferUpdatesIT {
                      .run("--server.address=127.0.0.1", "--server.port=0", "--spring.main.banner-mode=off",
                              "--logging.level.root=WARN", "--offer.kafka.bootstrap-servers=" + bootstrap,
                              "--offer.kafka.group-id=" + group);
+    }
+
+    private static void awaitReady(HttpClient http, HttpRequest offerRequest) throws Exception {
+        var ready = HttpRequest.newBuilder(offerRequest.uri().resolve("/health/ready"))
+                .timeout(Duration.ofSeconds(5)).build();
+        await("Kafka listener assignments", () ->
+                http.send(ready, HttpResponse.BodyHandlers.ofString()).statusCode() == 200);
     }
 
     private static JsonNode getOffer(HttpClient http, HttpRequest request) throws Exception {

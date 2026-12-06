@@ -16,9 +16,9 @@ curl -fsS http://localhost:8080/offer
 
 Open [Redpanda Console](http://localhost:8081) and select **Topics**, then **market** or **event**, then **Messages** to inspect records and event keys. Open [Swagger UI](http://localhost:8080/swagger-ui.html) to explore the endpoints and run requests. The [OpenAPI YAML](http://localhost:8080/openapi.yml) is also available. The first build needs internet access to pull images and Maven dependencies. Compose runs the Java build and unit tests in the builder image.
 
-`docker compose ps` shows service status. Use `docker compose logs -f app` to follow replay boundaries, partition assignment, cleanup counts and rejected records. `GET /health/live` checks the HTTP process. With Kafka enabled, `GET /health/ready` returns 200 after startup replay when both topic listeners are running with assignments, or 503 while waiting or after a listener stops. It does not measure consumer lag. Host ports bind to loopback. Override `OFFER_PORT`, `KAFKA_PORT` and `CONSOLE_PORT` if occupied.
+`docker compose ps` shows service status. Use `docker compose logs -f app` to follow partition assignment, cleanup counts and rejected records. `GET /health/live` checks the HTTP process. With Kafka enabled, `GET /health/ready` returns 200 when both topic listeners are running with assignments, or 503 while waiting or after a listener stops. It does not measure consumer lag. Host ports bind to loopback. Override `OFFER_PORT`, `KAFKA_PORT` and `CONSOLE_PORT` if occupied.
 
-`docker compose down` stops the stack and retains Kafka data. The next `docker compose up -d --wait` rebuilds the offer from the seed and retained records.
+`docker compose down` stops the stack and retains Kafka data. The next `docker compose up -d --wait` loads the JSON seed and resumes Kafka consumption from committed group offsets.
 
 ## Local setup without Docker
 
@@ -105,7 +105,7 @@ inter.broker.listener.name=PLAINTEXT
 controller.listener.names=CONTROLLER
 ```
 
-Kafka runs in KRaft mode, so ZooKeeper is not required. `log.dirs` uses a persistent location instead of a temporary `/tmp` directory. Retention values of `-1` disable automatic deletion based on age or total size. The application replays history on restart, so preserve both the initial JSON data and Kafka history. Disk usage therefore grows as messages accumulate.
+Kafka runs in KRaft mode, so ZooKeeper is not required. `log.dirs` uses a persistent location instead of a temporary `/tmp` directory. Retention values of `-1` disable automatic deletion based on age or total size. These settings preserve messages for local inspection. Startup does not replay history to restore memory. Unlimited retention means disk usage grows as messages accumulate; it is not required by the application.
 
 ### 3. Initialize Kafka storage — first time only
 
@@ -266,7 +266,7 @@ Request `/offer` again. Once the update is processed, the odds should be `1.9`, 
 }
 ```
 
-The serialized key must be the plain string `1`, matching the event ID. A missing or mismatched key causes the record to be logged and skipped without changing the offer. Startup replay also skips it.
+The serialized key must be the plain string `1`, matching the event ID. A missing or mismatched key causes the record to be logged and skipped without changing the offer.
 
 Refresh **Messages** to inspect the published record, then request http://localhost:8080/offer. Once consumed, the visible outcome should have odds of `1.9`, provided the event start time has not passed.
 
@@ -313,7 +313,7 @@ Start `Kafka` first and wait until it is ready, then start `Offer Service Kafka`
 
 For subsequent startups, repeat only the three startup commands in section 4. Downloads, configuration changes, `chmod`, and storage formatting are not repeated.
 
-Stop the application and Console with `Ctrl+C` in their terminals, then stop the Kafka broker. In IntelliJ, use **Stop** for the corresponding configurations. Data remains in `/home/ozman/tools/kafka/data`, and the application replays it on its next startup.
+Stop the application and Console with `Ctrl+C` in their terminals, then stop the Kafka broker. In IntelliJ, use **Stop** for the corresponding configurations. Data remains in `/home/ozman/tools/kafka/data`, and consumers resume from their committed group offsets on the next startup. Application memory is initialized from JSON again.
 
 ### 9. Troubleshooting
 
@@ -325,7 +325,7 @@ Stop the application and Console with `Ctrl+C` in their terminals, then stop the
 | Port `8080` is already in use | Stop the previous Spring Boot instance. |
 | `Permission denied` when starting Console | Run `chmod +x redpanda-console`. |
 | `No such file or directory` | Use `ls` to check the executable name and location. |
-| Startup replay fails or readiness returns `503` | Inspect the application log. Invalid JSON, invalid domain data and mismatched keys are logged and skipped. Inspect the logs for broker connectivity, incomplete history, deserialization or unexpected processing failures. |
+| Startup fails or readiness returns `503` | Inspect the application log. Invalid JSON, invalid domain data and mismatched keys are logged and skipped. Inspect the logs for broker connectivity, deserialization or unexpected processing failures. |
 
 ## Reviewer demo
 
@@ -335,7 +335,7 @@ On a freshly started stack with empty topics, run the following from the project
 python3 scripts/demo.py
 ```
 
-The demo prints the filtered Appendix 1 offer and publishes both Appendix 2 fixtures. It adds a second market to event 3, deactivates and reactivates its definition and outcome, and checks the resulting HTTP responses. It compares the offer across an app restart, then publishes a short-lived event and waits for both HTTP expiry and scheduled removal. The fixed appendix examples require the current clock to be before June 2, 2030 at 20:00 UTC. The demo writes to the selected Compose project. To repeat against a fresh dedicated environment, select an unused Compose project name and unused host ports:
+The demo prints the filtered Appendix 1 offer and publishes both Appendix 2 fixtures. It adds a second market to event 3, deactivates and reactivates its definition and outcome, and checks the resulting HTTP responses. It then publishes a short-lived event and waits for both HTTP expiry and scheduled removal. The fixed appendix examples require the current clock to be before June 2, 2030 at 20:00 UTC. The demo writes to the selected Compose project. To repeat against a fresh dedicated environment, select an unused Compose project name and unused host ports:
 
 ```sh
 export COMPOSE_PROJECT_NAME=offer-demo2 OFFER_PORT=18080 KAFKA_PORT=19092 CONSOLE_PORT=18081
@@ -418,15 +418,15 @@ Once consumed, the response shows odds of `1.9` for the updated outcome.
 ### Ordering, offsets and failures
 
 - **Ordering.** Each partition is consumed in offset order. The single market partition orders all market updates. Producers should use the event ID as the key with Kafka's standard partitioner and leave the partition unspecified. Updates for the same event then share a partition while the partition count is fixed. Different event partitions and the two topics progress independently. The HTTP API may observe a market or event update arriving before its counterpart, and applies the existing reference visibility rules.
-- **Offsets.** Auto-commit is disabled. The consumer commits offsets synchronously, one record at a time after the listener has applied the update to the in-memory store. A successful update can be delivered again if its offset was not committed. On startup, listeners explicitly seek to the replay boundaries regardless of previously committed offsets.
-- **Failures.** Invalid JSON, invalid domain data, null values, and missing or mismatched event keys are logged with topic, partition, offset and reason, then skipped in both live processing and startup replay. Live processing commits the skipped record and continues. Replay returns its captured boundaries without committing offsets. Invalid records remain in Kafka and are logged again on restart. Unexpected store failures still stop the affected listener. Invalid UTF-8 bytes fail deserialization before record validation and are not covered by this skip policy.
+- **Offsets.** Auto-commit is disabled. The consumer commits offsets synchronously, one record at a time after the listener has applied the update to the in-memory store. A successful update can be delivered again if its offset was not committed. Consumers resume from committed group offsets. If no usable offset exists, `auto.offset.reset=earliest` starts at the earliest retained record.
+- **Failures.** Invalid JSON, invalid domain data, null values, and missing or mismatched event keys are logged with topic, partition, offset and reason, then skipped during consumption. Live processing commits the skipped record and continues. Invalid records remain in Kafka but are not consumed again once their offsets are committed. Unexpected store failures still stop the affected listener. Invalid UTF-8 bytes fail deserialization before record validation and are not covered by this skip policy.
 
 
-### Recovery contract
+### Restart behavior
 
-Run one app instance per consumer group. At every startup, JSON supplies the baseline. Before HTTP or scheduled cleanup starts, a manually assigned Kafka consumer captures the exclusive end offset of every partition and replays from zero up to those offsets through the same validation and update methods as live listeners. Replay uses a consumer without a group ID and never commits offsets. After successful replay, each live listener seeks to the captured boundary on its first assignment of each partition. Subsequent reassignments use normal consumer positions rather than repeating the startup seek. Live listeners consume messages at or beyond the boundaries, including records produced during startup. Invalid historical records are logged and skipped using the same validation policy as live records. The replay logs the boundary offsets.
+Run one app instance per consumer group. Each startup initializes memory from the JSON seed, then starts normal Kafka consumption from the group's committed offsets. There is no startup replay or durable snapshot of application memory. Previously committed Kafka updates are therefore not restored after a restart. Uncommitted messages and messages produced while the application was stopped are consumed normally. A new group (or a group without usable offsets) reads from the earliest retained records, so its offer can differ from a restarted existing group.
 
-Keep the seed unchanged, the event partition count fixed, and all input history intact. The Compose broker uses a named volume, unlimited time/size retention and Kafka's delete policy. Event deltas require full history, so compaction would invalidate recovery. Startup rejects a truncated partition with a nonzero beginning offset. Replacing a topic or deleting the volume destroys history. Disk usage and restart time grow with history. Use a new event ID when reviving a fixture after cleanup. A live delta for a removed ID starts a fresh event in memory. Replay can recover markets from that ID’s earlier history because the removal itself never entered the log.
+This implements filesystem initialization followed by stream updates. It does not guarantee recovery of the previous in-memory offer. Keep the event partition count fixed to preserve routing by event ID. A delta for an event removed by cleanup creates a new event using only that delta's markets.
 
 ### Test with a real broker
 
@@ -438,6 +438,6 @@ KAFKA_PORT=19093 docker compose -p offer-it up -d --wait kafka
 KAFKA_PORT=19093 docker compose -p offer-it down --volumes
 ```
 
-The last command deletes only this dedicated test project's volumes so the next run starts with empty topics. The suite covers filesystem validation, HTTP filtering, cleanup, stream merge and replacement, recovery with an existing consumer group, and invalid-record skipping and committed offsets.
+The last command deletes only this dedicated test project's volumes so the next run starts with empty topics. The suite covers filesystem validation, HTTP filtering, cleanup, stream merge and replacement, JSON reinitialization and offset continuation with an existing consumer group, and invalid-record skipping and committed offsets.
 
 API documentation is maintained in `src/main/resources/static/openapi.yml`, served at `/openapi.yml`. Swagger UI is available at `/swagger-ui.html` and reads this YAML specification. Update the YAML when changing endpoints or response models. Swagger UI assets are packaged locally using a WebJar, so no external CDN is required. The specification is not generated from Java annotations.

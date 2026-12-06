@@ -66,11 +66,7 @@ assert all(o["marketId"] != "total" for o in offer()["marketOutcomes"])
 publish("market", market)
 wait_for("Outcome reactivation restored the original offer", lambda: offer() == with_total)
 assert offer("?from=2032-05-01&to=2032-05-01") == initial
-before_restart = offer()
-subprocess.run(["docker", "compose", "restart", "app"], check=True)
-subprocess.run(["docker", "compose", "up", "-d", "--wait", "app"], check=True)
-assert offer() == before_restart
-print("Offer identical after application restart", flush=True)
+
 expires = datetime.now(timezone.utc) + timedelta(seconds=12)
 publish("event", dict(event, id="demo-expiry", startsAt=expires.isoformat(), markets=[extra]))
 wait_for("Short-lived event visible", lambda: bool(event_markets("demo-expiry")))
